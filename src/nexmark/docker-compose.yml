@@ -1,0 +1,97 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # Nexmark 0.1.0: link collector with change detection (price,
+    # wording, disappearance). Packaged unmodified from the
+    # official derkezorm/nexmark Docker Hub image, version pinned
+    # 0.1.0 for amd64 and arm64 (verified from the Docker Hub API
+    # 2026-12-16: amd64 sha256:716d390706571a16da8c47af45eca0580fc8087afc43853a6987bfa061a3731d,
+    # arm64 sha256:def35bfb7c534f51cb060b06b6ce25dcb11bcfd66a8e732deac3d9bd41bcb422;
+    # tag digest sha256:99067a3bd184f7daaa6f8111698525f68f10f6f1c6e0409184664a8c7d85a4f5),
+    # not latest. Licence: AGPL-3.0 (upstream LICENSE bundled
+    # verbatim as upstream-LICENSE.txt). This package is not
+    # affiliated with or endorsed by the Nexmark project
+    # (DerKezorm).
+    image: derkezorm/nexmark:0.1.0
+    container_name: __APP_ID__
+    restart: unless-stopped
+    # Web UI only: <NAS>:19370 (8000 inside the container, the
+    # only published port). Plain HTTP, so keep port 19370 on a
+    # trusted LAN only and never expose it directly to the
+    # internet (see the .lang).
+    ports:
+      - "19370:8000"
+    # App data folder: /data is the database, the page archive
+    # (screenshots, PDFs, HTML), backups, logs and settings
+    # (NEXMARK_DATA_DIR). One volume holds everything, so a
+    # restart keeps all data.
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data:/data
+    environment:
+      # PUID/PGID are inert under user: 1000:1000 below: the
+      # upstream entrypoint takes its non-root branch first
+      # (docker/entrypoint.sh: "Started without root already
+      # ('user:' in the compose file): nothing to fix") and
+      # execs the server directly. They are kept only to
+      # document the data-folder owner.
+      PUID: "1000"
+      PGID: "1000"
+      NEXMARK_DATA_DIR: /data
+      TZ: Asia/Tokyo
+    # Non-root by design: the image starts as root only to fix
+    # /data ownership and then drops to uid 1000 with gosu, and
+    # its entrypoint explicitly supports a non-root start
+    # (entrypoint.sh L90-96: if id -u != 0, it execs the given
+    # command at once).
+    # This package therefore runs it as 1000:1000 from the
+    # start. The TOS installer chowns the data folder to the app
+    # user before first start, so /data is writable by uid 1000.
+    # No root phase exists at any point and no root exemption is
+    # needed. Runtime confirmation of the non-root branch is
+    # worker A's job.
+    user: "1000:1000"
+    # Setup-token wrapper (certimate filegator pattern): on
+    # first start, generate the first-account setup code (32
+    # alphanumeric chars, upstream needs at least 16) and store
+    # it as /data/setup-token.txt (mode 600, never printed to
+    # the log), then hand it to the server through the
+    # upstream-supported NEXMARK_SETUP_TOKEN variable. Upstream
+    # would otherwise print a fresh code to the log at every
+    # start until the first account exists. On later starts the
+    # stored value is reused; once the first account exists the
+    # token is no longer needed. To rotate it before the first
+    # account is created, stop the app, delete setup-token.txt
+    # and start again. NEXMARK_SECRET_KEY is left unset:
+    # upstream generates a random one into the data folder.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        if [ ! -s /data/setup-token.txt ]; then
+          umask 077
+          tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 32 > /data/setup-token.txt.tmp
+          chmod 600 /data/setup-token.txt.tmp
+          mv /data/setup-token.txt.tmp /data/setup-token.txt
+        fi
+        NEXMARK_SETUP_TOKEN=$(cat /data/setup-token.txt)
+        export NEXMARK_SETUP_TOKEN
+        exec /entrypoint.sh uvicorn app.main:app --host 0.0.0.0 --workers 1 --no-proxy-headers --no-access-log
+    # Healthcheck: the image ships its own HEALTHCHECK (curl
+    # probing 127.0.0.1:8000/api/health); this package repeats
+    # the same probe with the same timings (interval 30s,
+    # timeout 5s, start-period 20s, retries 3). The port is a
+    # literal 8000, not the NEXMARK_PORT default form, so TOS
+    # interpolation cannot empty it.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/api/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+x-app-meta:
+  web:
+    port: 19370
+    protocol: http
